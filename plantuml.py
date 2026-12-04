@@ -18,6 +18,13 @@ stop
 @enduml'''
 
 def convert(code: str) -> str:
+    if code.lstrip().startswith('<'):
+        from layout import arrange
+        try: return arrange(code)
+        except ET.ParseError as e: raise ValueError('Некорректный BPMN XML: '+str(e)) from e
+    if re.search(r'^\s*(process|task|event|store|data|gateway|boundary)\s', code, re.M):
+        from bpmn_code import convert_explicit
+        return convert_explicit(code)
     ns = {'bpmn': 'http://www.omg.org/spec/BPMN/20100524/MODEL', 'bpmndi': 'http://www.omg.org/spec/BPMN/20100524/DI', 'dc': 'http://www.omg.org/spec/DD/20100524/DC', 'di': 'http://www.omg.org/spec/DD/20100524/DI'}
     for k, v in ns.items(): ET.register_namespace(k, v)
     def sub(parent, tag, **attrs):

@@ -3,11 +3,12 @@ import sys
 from pathlib import Path
 from PySide6.QtCore import QObject, QUrl, Slot, QTimer
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QApplication, QMainWindow, QFileDialog, QMessageBox, QDialog, QVBoxLayout, QPlainTextEdit, QDialogButtonBox, QLabel
+from PySide6.QtWidgets import QApplication, QMainWindow, QFileDialog, QMessageBox, QDialog, QVBoxLayout, QPlainTextEdit, QDialogButtonBox, QLabel, QComboBox, QTabWidget
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebChannel import QWebChannel
 from plantuml import convert, EXAMPLE
 from layout import arrange
+from code_examples import examples, REFERENCE
 
 BASE = Path(__file__).resolve().parent
 EMPTY = convert('@startuml\nstart\n@enduml')
@@ -96,13 +97,20 @@ class Window(QMainWindow):
         self.request("getXML()",apply)
     def paste(self):
         dialog=QDialog(self); dialog.setWindowTitle('Вставить код — PlantUML'); dialog.resize(780,650)
-        layout=QVBoxLayout(dialog); layout.addWidget(QLabel('PlantUML Activity: start, stop, :действие;, |дорожка|, if / else / endif, while / endwhile, fork.\nПостроение заменит текущую схему. Все элементы останутся редактируемыми.'))
-        edit=QPlainTextEdit(); edit.setPlainText(EXAMPLE); edit.setStyleSheet('font-family: Consolas; font-size: 14px'); layout.addWidget(edit)
+        layout=QVBoxLayout(dialog); layout.addWidget(QLabel('Выберите пример или вставьте свой код. Построение заменит текущую схему.'))
+        samples=examples(EXAMPLE); selector=QComboBox(); selector.addItems(samples); layout.addWidget(selector)
+        tabs=QTabWidget(); layout.addWidget(tabs)
+        edit=QPlainTextEdit(); edit.setStyleSheet('font-family: Consolas; font-size: 14px')
+        reference=QPlainTextEdit(REFERENCE); reference.setReadOnly(True)
+        tabs.addTab(edit,'Код схемы'); tabs.addTab(reference,'Все команды и варианты')
+        def select_example(name): edit.setPlainText(samples[name]); tabs.setCurrentIndex(0)
+        selector.currentTextChanged.connect(select_example)
+        selector.setCurrentIndex(1); select_example(selector.currentText())
         buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel); buttons.button(QDialogButtonBox.Ok).setText('Построить схему'); layout.addWidget(buttons)
         buttons.rejected.connect(dialog.reject)
         def build():
             try: xml=convert(edit.toPlainText())
-            except ValueError as e: QMessageBox.warning(dialog,'Ошибка PlantUML',str(e)); return
+            except (ValueError, KeyError) as e: QMessageBox.warning(dialog,'Ошибка PlantUML',str(e)); return
             if self.confirm(): self.path=None; self.load(xml); self.dirty=True; self.title(); dialog.accept()
         buttons.accepted.connect(build); dialog.exec()
     def closeEvent(self,event):

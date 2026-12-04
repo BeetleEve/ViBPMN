@@ -7,7 +7,7 @@
 <script src="package/dist/bpmn-modeler.production.min.js"></script><script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script>
 const modeler=new BpmnJS({container:'#canvas'});let bridge;let loading=false;
-function fit(){modeler.get('canvas').zoom('fit-viewport','auto')}
+function fit(){const c=modeler.get('canvas');c.zoom('fit-viewport','auto');c.zoom(c.zoom()*.9)}
 function zoom(f){const c=modeler.get('canvas');c.zoom(c.zoom()*f)}
 async function loadXML(xml){loading=true;try{await modeler.importXML(xml);fit();return ''}catch(e){return e.message}finally{loading=false}}
 async function getXML(){return (await modeler.saveXML({format:true})).xml}

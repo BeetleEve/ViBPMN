@@ -15,10 +15,12 @@ def arrange(xml):
     def bounds(ident, x,y,w,h):
         sh=shapes[ident]; b=sh.find('dc:Bounds',NS)
         b.attrib.update(x=str(x),y=str(y),width=str(w),height=str(h))
+    global_y=40
+    all_boxes={}
     for process in root.findall('bpmn:process',NS):
         flows=process.findall('bpmn:sequenceFlow',NS)
         ids={f.get(k) for f in flows for k in ('sourceRef','targetRef')}
-        ids.update(e.get('id') for e in process if e.tag.rsplit('}',1)[-1].endswith(('Event','task','Task','Gateway')))
+        ids.update(e.get('id') for e in process if e.tag.rsplit('}',1)[-1].endswith(('Event','task','Task','Gateway','Activity','Process')))
         nodes=[e for e in process if e.get('id') in ids and e.get('id') in shapes]
         if not nodes: continue
         order={e.get('id'):i for i,e in enumerate(nodes)}
@@ -26,6 +28,20 @@ def arrange(xml):
         for f in flows:
             a,b=f.get('sourceRef'),f.get('targetRef')
             if a in order and b in order and order[a]<order[b]: incoming[b].append(a)
+        boundaries=process.findall('bpmn:boundaryEvent',NS)
+        boundary_hosts={e.get('id'):e.get('attachedToRef') for e in boundaries}
+        nodes=[e for e in nodes if e not in boundaries]
+        order={e.get('id'):i for i,e in enumerate(nodes)}
+        incoming={i:[boundary_hosts.get(p,p) for p in incoming[i] if boundary_hosts.get(p,p) in order and order[boundary_hosts.get(p,p)]<order[i]] for i in order}
+        artifacts=[e for e in process if e.tag.rsplit('}',1)[-1] in ('dataStoreReference','dataObjectReference','textAnnotation') and e.get('id') in shapes]
+        extra_flows=[]
+        for task in nodes:
+            for assoc in list(task.findall('bpmn:dataInputAssociation',NS))+list(task.findall('bpmn:dataOutputAssociation',NS)):
+                src=assoc.findtext('bpmn:sourceRef',namespaces=NS);dst=assoc.findtext('bpmn:targetRef',namespaces=NS)
+                if assoc.tag.endswith('dataInputAssociation'): dst=task.get('id')
+                else: src=task.get('id')
+                extra_flows.append((assoc.get('id'),src,dst))
+        extra_flows.extend((e.get('id'),e.get('sourceRef'),e.get('targetRef')) for e in process.findall('bpmn:association',NS))
         ranks={}
         lanes=process.findall('.//bpmn:lane',NS)
         membership={ref.text:l.get('id') for l in lanes for ref in l.findall('bpmn:flowNodeRef',NS)}
@@ -38,24 +54,49 @@ def arrange(xml):
             row=preferred
             while (lane,ranks[ident],row) in occupied: row+=1
             rows[ident]=row; occupied.add((lane,ranks[ident],row)); maxrow[lane]=max(maxrow[lane],row)
-        lane_y={}; lane_h={}; y=40
+        for artifact in artifacts:
+            ident=artifact.get('id')
+            neighbor=next((b if a==ident else a for _,a,b in extra_flows if ident in (a,b) and (b if a==ident else a) in order),None)
+            old_y=float(shapes[ident].find('dc:Bounds',NS).get('y'))
+            declared_lane=next((l.get('id') for l in lanes if l.get('id') in shapes and
+                float(shapes[l.get('id')].find('dc:Bounds',NS).get('y')) <= old_y <
+                float(shapes[l.get('id')].find('dc:Bounds',NS).get('y'))+float(shapes[l.get('id')].find('dc:Bounds',NS).get('height'))),None)
+            membership[ident]=declared_lane or membership.get(neighbor,lane_ids[-1])
+        artifact_rows={}; artifact_slots=set()
+        for artifact in artifacts:
+            ident=artifact.get('id');lane=membership[ident]
+            neighbor=next((b if a==ident else a for _,a,b in extra_flows if ident in (a,b) and (b if a==ident else a) in ranks),None)
+            ranks[ident]=ranks.get(neighbor,0);row=maxrow[lane]+1
+            while (lane,ranks[ident],row) in artifact_slots: row+=1
+            artifact_slots.add((lane,ranks[ident],row));artifact_rows[ident]=row
+        lane_y={}; lane_h={}; y=global_y
         for lane in lane_ids:
-            lane_y[lane]=y; lane_h[lane]=240+maxrow[lane]*180; y+=lane_h[lane]
+            lane_y[lane]=y; lane_h[lane]=240+max([maxrow[lane]]+[r for i,r in artifact_rows.items() if membership[i]==lane])*180; y+=lane_h[lane]
+        pool_bottom=y
         width=max(700,(max(ranks.values())+1)*240+160)
         for lane in lanes:
             ident=lane.get('id')
             if ident in shapes: bounds(ident,70,lane_y[ident],width-30,lane_h[ident])
         for participant in root.findall('.//bpmn:participant',NS):
             if participant.get('processRef')==process.get('id') and participant.get('id') in shapes:
-                bounds(participant.get('id'),40,40,width,y-40)
+                bounds(participant.get('id'),40,global_y,width,y-global_y)
         boxes={}
-        for e in nodes:
+        for e in nodes+artifacts:
             ident=e.get('id'); old=shapes[ident].find('dc:Bounds',NS)
             w,h=float(old.get('width')),float(old.get('height'))
-            cx=180+ranks[ident]*240; cy=lane_y[membership.get(ident,'default')]+100+rows[ident]*180
+            cx=180+ranks[ident]*240; cy=lane_y[membership.get(ident,'default')]+100+(rows[ident] if ident in rows else artifact_rows[ident])*180
             boxes[ident]=(cx-w/2,cy-h/2,w,h); bounds(ident,*boxes[ident])
             label=shapes[ident].find('bpmndi:BPMNLabel/dc:Bounds',NS)
             if label is not None: label.attrib.update(x=str(cx-65),y=str(cy+h/2+12),width='130',height='48')
+        for e in boundaries:
+            ident=e.get('id');host=e.get('attachedToRef')
+            if ident not in shapes or host not in boxes: continue
+            x,y0,w,h=boxes[host];attached=[b for b in boundaries if b.get('attachedToRef')==host]
+            index=attached.index(e)
+            boxes[ident]=(x+w-36-index*44,y0+h-18,36,36);bounds(ident,*boxes[ident])
+            ranks[ident]=ranks[host]
+            lab=shapes[ident].find('bpmndi:BPMNLabel/dc:Bounds',NS)
+            if lab is not None: lab.attrib.update(x=str(x+w+25),y=str(y0+h+27+index*48),width='100',height='40')
         obstacles=[(x-18,y-18,x+w+18,y+h+18) for x,y,w,h in boxes.values()]
         # Include gateway/event captions in routing obstacles.
         for ident in boxes:
@@ -65,25 +106,43 @@ def arrange(xml):
                 obstacles.append((x-5,y-5,x+w+5,y+h+5))
         paths=[]; pending_labels=[]
         edge_di={e.get('bpmnElement'):e for e in root.findall('.//bpmndi:BPMNEdge',NS)}
-        for f in flows:
-            a,b=f.get('sourceRef'),f.get('targetRef')
-            if a not in boxes or b not in boxes or f.get('id') not in edge_di: continue
+        route_flows=[(f.get('id'),f.get('sourceRef'),f.get('targetRef'),f.get('name')) for f in flows]+[(i,a,b,'') for i,a,b in extra_flows]
+        boundary_ids={e.get('id') for e in boundaries}
+        for edge_id,a,b,edge_name in route_flows:
+            if a not in boxes or b not in boxes or edge_id not in edge_di: continue
             x,y,w,h=boxes[a]; X,Y,W,H=boxes[b]
-            if ranks[b]>ranks[a]:
+            if a in boundary_ids:
+                start=(x+w/2,y+h); end=(X,Y+H/2); p=(start[0],start[1]+26); q=(end[0]-22,end[1])
+            elif ranks[b]>ranks[a]:
                 start=(x+w,y+h/2); end=(X,Y+H/2); p=(start[0]+22,start[1]); q=(end[0]-22,end[1])
             else:
                 start=(x+w/2,y); end=(X+W/2,Y); p=(start[0],start[1]-26); q=(end[0],end[1]-26)
             route=_route(p,q,obstacles,paths)
             points=_simplify([start]+route+[end]); paths.append(points)
-            edge=edge_di[f.get('id')]
+            edge=edge_di[edge_id]
             for child in list(edge): edge.remove(child)
             for px,py in points: ET.SubElement(edge,'{'+NS['di']+'}waypoint',x=str(px),y=str(py))
-            if f.get('name'): pending_labels.append((edge,points))
+            if edge_name: pending_labels.append((edge,points))
         for edge,points in pending_labels:
             lx,ly=_label_position(points,paths,obstacles)
             obstacles.append((lx-6,ly-6,lx+86,ly+28))
             lab=ET.SubElement(edge,'{'+NS['bpmndi']+'}BPMNLabel')
             ET.SubElement(lab,'{'+NS['dc']+'}Bounds',x=str(lx),y=str(ly),width='80',height='22')
+        all_boxes.update(boxes)
+        global_y=pool_bottom+140
+    message_obstacles=[(x-18,y-18,x+w+18,y+h+18) for x,y,w,h in all_boxes.values()]
+    for message in root.findall('.//bpmn:messageFlow',NS):
+        a,b=message.get('sourceRef'),message.get('targetRef')
+        if a not in all_boxes or b not in all_boxes: continue
+        x,y,w,h=all_boxes[a];X,Y,W,H=all_boxes[b]
+        start=(x+w,y+h/2);end=(X,Y+H/2)
+        pts=_simplify([start]+_route((start[0]+22,start[1]),(end[0]-22,end[1]),message_obstacles,[])+[end])
+        edge=next(e for e in root.findall('.//bpmndi:BPMNEdge',NS) if e.get('bpmnElement')==message.get('id'))
+        for child in list(edge): edge.remove(child)
+        for px,py in pts: ET.SubElement(edge,'{'+NS['di']+'}waypoint',x=str(px),y=str(py))
+        if message.get('name'):
+            lx,ly=_label_position(pts,[pts],message_obstacles)
+            lab=ET.SubElement(edge,'{'+NS['bpmndi']+'}BPMNLabel');ET.SubElement(lab,'{'+NS['dc']+'}Bounds',x=str(lx),y=str(ly),width='80',height='22')
     return ET.tostring(root,encoding='unicode',xml_declaration=True)
 
 def _simplify(points):
