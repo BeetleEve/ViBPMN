@@ -1,0 +1,15 @@
+.venv/
+.idea/
+__pycache__/
+/build/
+/dist/
+*.tgz
+layout-preview.png
+assets/elk/
+assets/package/lib/
+assets/package/test/
+assets/package/README.md
+assets/package/package.json
+assets/package/dist/*development.js
+assets/package/dist/bpmn-viewer*
+assets/package/dist/bpmn-navigated-viewer*
